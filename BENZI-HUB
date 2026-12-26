@@ -1,247 +1,825 @@
---[[ BZX Rhythm DUMPER
-	Mengumpulkan struktur data note milik game (nama field, angka timing,
-	fungsi judgement). Tidak menekan tombol dan tidak mengubah apa pun.
-
-	Cara pakai: rejoin game, jalankan HANYA script ini, mulai satu lagu,
-	saat note sudah berjalan tekan F8. Hasil: workspace/BZX_dump.txt
+--[[ BZX HUB - Rhythm (Chart Data)
+	Menekan tombol berdasarkan data chart game (Time / Lane / Duration).
+	P = Auto ON/OFF   |   RightControl = panel
+	Rejoin dulu sebelum menjalankan, supaya script lama tidak ikut aktif.
 ]]
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
-local RS = game:GetService("ReplicatedStorage")
-local StarterGui = game:GetService("StarterGui")
+local RS = game:GetService("RunService")
+local RepS = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
+local VIM = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
 local LP = Players.LocalPlayer
 
 local getgc_ = getgc or get_gc_objects
-local getconstants = debug.getconstants or getconstants
-local getupvalues = debug.getupvalues or getupvalues
+local getups = debug.getupvalues or getupvalues
+local getconsts = debug.getconstants or getconstants
 local getconns = getconnections or get_signal_cons
 
-local WORDS = {"note", "lane", "hit", "judg", "perfect", "great", "miss", "chart", "song",
-	"time", "beat", "sustain", "hold", "length", "duration", "track", "fret", "pad", "key", "combo"}
+pcall(function() RS:UnbindFromRenderStep("BZXRhythm") end)
+pcall(function() CoreGui.RS3_Hub:Destroy() end)
 
-local out, size = {}, 0
-local function log(...)
-	if size > 400000 then return end
-	local parts = {}
-	for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
-	local line = table.concat(parts, " ")
-	out[#out + 1] = line
-	size = size + #line + 1
+local S = {
+	Auto = false, Safe = false, Holds = true,
+	OffsetMs = 0, AutoSync = true,
+	GreatPct = 15, GreatMs = 55,
+	Keys = "", AntiLag = false,
+}
+
+local ConfigFolder = "BZX_Rhythm_Configs"
+
+-- ========== UI (same style) ==========
+local T = {
+	Panel = Color3.fromRGB(24, 24, 26), Row = Color3.fromRGB(48, 48, 50),
+	Hover = Color3.fromRGB(62, 62, 66), Text = Color3.fromRGB(255, 255, 255),
+	Sub = Color3.fromRGB(150, 150, 156), Off = Color3.fromRGB(36, 36, 40),
+	On = Color3.fromRGB(92, 92, 98), Knob = Color3.fromRGB(190, 190, 196),
+}
+local function Tw(o, t, p) TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad), p):Play() end
+local function New(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+local function Corner(o, r) New("UICorner", {CornerRadius = r or UDim.new(0, 8)}, o) end
+local function Label(p, txt, size, pos, ts, color, font)
+	return New("TextLabel", {Text = txt, Size = size, Position = pos, TextSize = ts or 13,
+		TextColor3 = color or T.Text, Font = font or Enum.Font.GothamMedium,
+		BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left}, p)
 end
 
-local function notify(t)
-	pcall(function() StarterGui:SetCore("SendNotification", {Title = "BZX Dumper", Text = t, Duration = 6}) end)
+local SG = New("ScreenGui", {Name = "RS3_Hub", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 999999999}, CoreGui)
+local Main = New("Frame", {Size = UDim2.new(0, 620, 0, 440), Position = UDim2.new(0.5, -310, 0.5, -220),
+	BackgroundColor3 = T.Panel, BackgroundTransparency = 0.12, BorderSizePixel = 0, Active = true,
+	Draggable = true, ClipsDescendants = true}, SG)
+Corner(Main, UDim.new(0, 14))
+New("UIStroke", {Color = T.Text, Transparency = 0.9}, Main)
+Label(Main, "BZX HUB", UDim2.new(1, -90, 0, 22), UDim2.new(0, 18, 0, 8), 15, T.Text, Enum.Font.GothamBold)
+Label(Main, "Rhythm System V3 · Chart Data", UDim2.new(1, -90, 0, 16), UDim2.new(0, 18, 0, 29), 12, T.Sub)
+local Close = New("TextButton", {Text = "×", Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, -40, 0, 12),
+	BackgroundTransparency = 1, TextColor3 = T.Sub, TextSize = 20, Font = Enum.Font.GothamBold}, Main)
+Close.MouseButton1Click:Connect(function() Main.Visible = false end)
+
+local Side = New("Frame", {Size = UDim2.new(0, 156, 1, -70), Position = UDim2.new(0, 12, 0, 58), BackgroundTransparency = 1}, Main)
+local PageTitle = Label(Main, "Auto Play", UDim2.new(1, -196, 0, 34), UDim2.new(0, 182, 0, 54), 26, T.Text, Enum.Font.GothamBold)
+local Content = New("ScrollingFrame", {Size = UDim2.new(1, -194, 1, -104), Position = UDim2.new(0, 182, 0, 94),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new()}, Main)
+local Layout = New("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6)}, Content)
+Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	Content.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 12)
+end)
+
+local StatusBox = New("Frame", {Size = UDim2.new(0, 340, 0, 30), Position = UDim2.new(0, 14, 0, 132),
+	BackgroundColor3 = T.Panel, BackgroundTransparency = 0.12, BorderSizePixel = 0}, SG)
+Corner(StatusBox)
+local StatusLabel = Label(StatusBox, "Auto: OFF [P]", UDim2.new(1, -16, 1, 0), UDim2.new(0, 10, 0, 0), 12)
+
+local function Notif(t)
+	local n = New("Frame", {Size = UDim2.new(0, 260, 0, 34), Position = UDim2.new(1, -275, 0, 48),
+		BackgroundColor3 = T.Panel, BackgroundTransparency = 0.1, BorderSizePixel = 0}, SG)
+	Corner(n)
+	Label(n, t, UDim2.new(1, -16, 1, 0), UDim2.new(0, 10, 0, 0), 12)
+	task.delay(2, function() n:Destroy() end)
 end
 
-local function desc(v)
-	local ok, r = pcall(function()
-		local t = typeof(v)
-		if t == "number" then return string.format("%.4f", v) end
-		if t == "string" then return '"' .. v:sub(1, 40) .. '"' end
-		if t == "boolean" then return tostring(v) end
-		if t == "Instance" then return v.ClassName .. " " .. v:GetFullName() end
-		if t == "table" then
-			local keys, n = {}, 0
-			for k, x in next, v do
-				n = n + 1
-				if n <= 14 then keys[#keys + 1] = tostring(k) .. ":" .. typeof(x) end
-				if n > 3000 then break end
-			end
-			return "table#" .. n .. " {" .. table.concat(keys, ", ") .. "}"
-		end
-		return t
+local function Row(h)
+	local f = New("Frame", {Size = UDim2.new(1, -6, 0, h), BackgroundColor3 = T.Row, BackgroundTransparency = 0.35, BorderSizePixel = 0}, Content)
+	Corner(f)
+	return f
+end
+
+local function Section(txt)
+	local f = Row(38)
+	Label(f, txt, UDim2.new(1, -40, 1, -2), UDim2.new(0, 14, 0, 0), 14)
+	New("Frame", {Size = UDim2.new(1, -24, 0, 1), Position = UDim2.new(0, 12, 1, -2), BackgroundColor3 = T.Text, BackgroundTransparency = 0.3, BorderSizePixel = 0}, f)
+end
+
+local function Toggle(name, def, cb)
+	local f = Row(44)
+	Label(f, name, UDim2.new(1, -90, 1, 0), UDim2.new(0, 14, 0, 0))
+	local bg = New("TextButton", {Text = "", Size = UDim2.new(0, 46, 0, 24), Position = UDim2.new(1, -60, 0.5, -12), AutoButtonColor = false, BorderSizePixel = 0}, f)
+	Corner(bg, UDim.new(1, 0))
+	local stroke = New("UIStroke", {Color = T.Text, Thickness = 1.5}, bg)
+	local kn = New("Frame", {Size = UDim2.new(0, 16, 0, 16), BorderSizePixel = 0}, bg)
+	Corner(kn, UDim.new(1, 0))
+	local st = def
+	local function paint(t)
+		Tw(bg, t, {BackgroundColor3 = st and T.On or T.Off})
+		Tw(stroke, t, {Transparency = st and 0.05 or 1})
+		Tw(kn, t, {Position = st and UDim2.new(1, -21, 0.5, -8) or UDim2.new(0, 5, 0.5, -8), BackgroundColor3 = st and T.Text or T.Knob})
+	end
+	paint(0)
+	bg.MouseButton1Click:Connect(function() st = not st paint(0.15) cb(st) end)
+	return function(v) st = v paint(0.15) end
+end
+
+local function Slider(name, min, max, def, cb)
+	local f = Row(62)
+	Label(f, name, UDim2.new(0.65, 0, 0, 20), UDim2.new(0, 14, 0, 8))
+	local vl = Label(f, tostring(def), UDim2.new(0.3, 0, 0, 20), UDim2.new(0.7, -14, 0, 8), 12, T.Sub)
+	vl.TextXAlignment = Enum.TextXAlignment.Right
+	local bg = New("Frame", {Size = UDim2.new(1, -28, 0, 6), Position = UDim2.new(0, 14, 0, 42), BackgroundColor3 = T.Off, BorderSizePixel = 0}, f)
+	Corner(bg, UDim.new(1, 0))
+	local r = math.clamp((def - min) / (max - min), 0, 1)
+	local fill = New("Frame", {Size = UDim2.new(r, 0, 1, 0), BackgroundColor3 = T.Text, BorderSizePixel = 0}, bg)
+	Corner(fill, UDim.new(1, 0))
+	local hit = New("TextButton", {Text = "", Size = UDim2.new(1, -16, 0, 30), Position = UDim2.new(0, 8, 0, 30), BackgroundTransparency = 1}, f)
+	local move, ended
+	local function set(x)
+		local q = math.clamp((x - bg.AbsolutePosition.X) / math.max(bg.AbsoluteSize.X, 1), 0, 1)
+		local v = math.floor(min + q * (max - min) + 0.5)
+		vl.Text = tostring(v)
+		Tw(fill, 0.08, {Size = UDim2.new(q, 0, 1, 0)})
+		cb(v)
+	end
+	local function finish()
+		if move then move:Disconnect() ended:Disconnect() move = nil Main.Draggable = true end
+	end
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		finish()
+		Main.Draggable = false
+		set(i.Position.X)
+		move = UIS.InputChanged:Connect(function(m)
+			if m.UserInputType == Enum.UserInputType.MouseMovement or m.UserInputType == Enum.UserInputType.Touch then set(m.Position.X) end
+		end)
+		ended = UIS.InputEnded:Connect(function(e)
+			if e.UserInputType == Enum.UserInputType.MouseButton1 or e.UserInputType == Enum.UserInputType.Touch then finish() end
+		end)
 	end)
-	return ok and r or "?"
+	f.Destroying:Connect(finish)
 end
 
-local function keyScore(t)
-	local found, n, score = {}, 0, 0
-	for k in next, t do
-		n = n + 1
-		if n > 60 then break end
-		if type(k) == "string" then
-			local lk = k:lower()
-			for _, w in ipairs(WORDS) do
-				if not found[w] and lk:find(w, 1, true) then
-					found[w] = true
-					score = score + 1
-				end
+local function Btn(name, cb)
+	local b = New("TextButton", {Text = name, Size = UDim2.new(1, -6, 0, 38), BackgroundColor3 = T.Row, BackgroundTransparency = 0.35,
+		TextColor3 = T.Text, TextSize = 13, Font = Enum.Font.GothamMedium, AutoButtonColor = false, BorderSizePixel = 0}, Content)
+	Corner(b)
+	b.MouseEnter:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.Hover}) end)
+	b.MouseLeave:Connect(function() Tw(b, 0.12, {BackgroundColor3 = T.Row}) end)
+	b.MouseButton1Click:Connect(cb)
+end
+
+local function Box(text, placeholder)
+	local b = New("TextBox", {Text = text, PlaceholderText = placeholder, Size = UDim2.new(1, -6, 0, 40), BackgroundColor3 = T.Row,
+		BackgroundTransparency = 0.35, TextColor3 = T.Text, PlaceholderColor3 = T.Sub, TextSize = 13, Font = Enum.Font.GothamMedium,
+		ClearTextOnFocus = false, BorderSizePixel = 0}, Content)
+	Corner(b)
+	return b
+end
+
+-- ========== KEYS ==========
+local PUNCT = {[","] = "Comma", ["."] = "Period", [";"] = "Semicolon", ["/"] = "Slash", ["'"] = "Quote",
+	["["] = "LeftBracket", ["]"] = "RightBracket", ["-"] = "Minus", ["="] = "Equals"}
+local NAMED = {space = "Space", shift = "LeftShift", lshift = "LeftShift", rshift = "RightShift",
+	ctrl = "LeftControl", lctrl = "LeftControl", enter = "Return", tab = "Tab", backspace = "Backspace"}
+
+local function TextToKey(t)
+	t = (t:gsub("[%s_%-]", ""))
+	if NAMED[t:lower()] then return Enum.KeyCode[NAMED[t:lower()]] end
+	if PUNCT[t] then return Enum.KeyCode[PUNCT[t]] end
+	if #t == 1 and t:match("%a") then return Enum.KeyCode[t:upper()] end
+	return nil
+end
+
+local function IsShown(o)
+	while o and o:IsA("GuiObject") do
+		if not o.Visible then return false end
+		o = o.Parent
+	end
+	return not (o and o:IsA("ScreenGui") and not o.Enabled)
+end
+
+-- key order as shown under the highway (one evenly spaced, centred row)
+local function ScreenKeys()
+	local pg = LP:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	local vp = workspace.CurrentCamera.ViewportSize
+	local found = {}
+	for _, o in ipairs(pg:GetDescendants()) do
+		if (o:IsA("TextLabel") or o:IsA("TextButton")) and #o.Text > 0 and #o.Text <= 10 then
+			local k = TextToKey(o.Text)
+			local y = o.AbsolutePosition.Y
+			if k and y > vp.Y * 0.5 and o.AbsoluteSize.X > 4 and IsShown(o) then
+				found[#found + 1] = {k = k, x = o.AbsolutePosition.X + o.AbsoluteSize.X / 2, y = y}
 			end
 		end
 	end
-	return score
-end
-
-local function signature(t)
-	local keys, n = {}, 0
-	for k in next, t do
-		n = n + 1
-		if n > 60 then break end
-		keys[#keys + 1] = type(k) == "string" and k or "#"
+	local best
+	for _, a in ipairs(found) do
+		local row, seen = {}, {}
+		for _, b in ipairs(found) do
+			if math.abs(a.y - b.y) <= 14 and not seen[b.k] then
+				seen[b.k] = true
+				row[#row + 1] = b
+			end
+		end
+		table.sort(row, function(p, q) return p.x < q.x end)
+		if #row >= 3 and #row <= 6 and math.abs((row[1].x + row[#row].x) / 2 - vp.X / 2) < vp.X * 0.2 then
+			if not best or #row > #best then best = row end
+		end
 	end
-	table.sort(keys)
-	return table.concat(keys, ",")
+	if not best then return nil end
+	local keys = {}
+	for i, b in ipairs(best) do keys[i] = b.k end
+	return keys
 end
 
-local function dumpTable(t, indent, depth)
-	local n = 0
+-- ========== READ GAME DATA ==========
+local function IsChart(t)
+	local f = rawget(t, 1)
+	return type(f) == "table" and type(rawget(f, "Time")) == "number" and type(rawget(f, "Lane")) == "number"
+		and type(rawget(f, "Duration")) == "number" and rawget(f, "Velocity") == nil
+end
+
+local function IsCounter(t)
+	return type(rawget(t, "Perfect")) == "number" and type(rawget(t, "Great")) == "number" and type(rawget(t, "Miss")) == "number"
+end
+
+local function KeyMap(t)
+	local m, n = {}, 0
 	for k, v in next, t do
+		local lane, key
+		if typeof(k) == "EnumItem" and k.EnumType == Enum.KeyCode and type(v) == "number" then lane, key = v, k
+		elseif type(k) == "number" and typeof(v) == "EnumItem" and v.EnumType == Enum.KeyCode then lane, key = k, v
+		else return nil end
+		if lane % 1 ~= 0 or lane < 1 or lane > 6 or m[lane] then return nil end
+		m[lane] = key
 		n = n + 1
-		if n > 40 then log(indent .. "...") break end
-		log(indent .. tostring(k) .. " = " .. desc(v))
-		if type(v) == "table" and depth > 0 and n <= 12 then
-			dumpTable(v, indent .. "    ", depth - 1)
+	end
+	return n >= 3 and m or nil
+end
+
+local function FromEngine(f)
+	local ok, r = pcall(function()
+		local sc = getfenv(f).script
+		if sc and sc.Name == "RhythmEngineClient" then return true end
+		return tostring(debug.info(f, "s")):find("RhythmEngineClient", 1, true) ~= nil
+	end)
+	return ok and r
+end
+
+local Session -- {startAt, duration, role, song}
+
+local function CheckSession(t)
+	if type(t) ~= "table" then return false end
+	local at, roster = rawget(t, "startAt"), rawget(t, "roster")
+	if type(at) ~= "number" or type(roster) ~= "table" then return false end
+	for role, name in pairs(roster) do
+		if name == LP.Name then
+			local dur = tonumber(rawget(t, "duration")) or 600
+			if workspace:GetServerTimeNow() < at + dur and (not Session or at > Session.startAt + 0.5) then
+				Session = {startAt = at, duration = dur, role = tostring(role), song = tostring(rawget(t, "song"))}
+				return true
+			end
 		end
 	end
+	return false
 end
 
-local function scriptOf(f)
-	local ok, path = pcall(function() return getfenv(f).script:GetFullName() end)
-	return ok and path or nil
-end
+local Data = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
 
-local function dumpFunction(f, path)
-	local name, params = "?", "?"
-	pcall(function() name = debug.info(f, "n") end)
-	pcall(function() params = debug.info(f, "a") end)
-	log("FUNC", path, "| name:", name ~= "" and name or "(anon)", "| params:", params)
-	pcall(function()
-		local c, n = {}, 0
-		for _, v in pairs(getconstants(f)) do
-			if type(v) == "string" or type(v) == "number" then
+local function ScanGame()
+	local d = {funcs = {}, charts = {}, loose = {}, counters = {}, keymaps = {}}
+	if not getgc_ then Notif("Executor tidak punya getgc") return d end
+	local seen = {}
+	local function visit(v, depth)
+		if type(v) ~= "table" or seen[v] then return end
+		seen[v] = true
+		if IsChart(v) then d.charts[#d.charts + 1] = v return end
+		if IsCounter(v) then d.counters[#d.counters + 1] = v end
+		local km = KeyMap(v)
+		if km then d.keymaps[#d.keymaps + 1] = km end
+		if depth < 3 then
+			local n = 0
+			for _, x in next, v do
 				n = n + 1
-				if n <= 70 then c[#c + 1] = desc(v) end
+				if n > 150 then break end
+				visit(x, depth + 1)
 			end
 		end
-		log("   const:", table.concat(c, ", "))
-	end)
-	pcall(function()
-		for i, v in pairs(getupvalues(f)) do
-			log("   up[" .. tostring(i) .. "]:", desc(v))
+	end
+	for i, o in ipairs(getgc_(true)) do
+		if i % 5000 == 0 then task.wait() end
+		if type(o) == "function" then
+			if FromEngine(o) then d.funcs[#d.funcs + 1] = o end
+		elseif type(o) == "table" then
+			pcall(function()
+				CheckSession(o)
+				if IsChart(o) then d.loose[#d.loose + 1] = o end
+			end)
 		end
-	end)
+	end
+	for _, f in ipairs(d.funcs) do
+		pcall(function()
+			for _, u in pairs(getups(f)) do visit(u, 0) end
+		end)
+	end
+	return d
 end
 
-local busy = false
-local function dump()
-	if busy then return end
-	busy = true
-	out, size = {}, 0
-	notify("Mengumpulkan data, tunggu...")
+-- ========== INPUT ==========
+local Input = {menuFns = {}, via = {}}
 
-	log("== CAPABILITY ==")
-	for _, n in ipairs({"getgc", "getconnections", "getsenv", "getrunningscripts", "writefile", "firesignal"}) do
-		log(n, getfenv()[n] ~= nil)
-	end
-	if not getgc_ then
-		notify("Executor tidak punya getgc")
-		log("NO GETGC")
-	end
+function Input.Blocked()
+	local ok, open = pcall(function() return GuiService.MenuIsOpen end)
+	return (ok and open) or UIS:GetFocusedTextBox() ~= nil
+end
 
-	log("\n== SCRIPTS ==")
-	for _, root in ipairs({LP:FindFirstChild("PlayerScripts"), LP:FindFirstChild("PlayerGui"), RS}) do
-		if root then
-			for _, o in ipairs(root:GetDescendants()) do
-				if o:IsA("LocalScript") or o:IsA("ModuleScript") then log(o.ClassName, o:GetFullName()) end
+-- find the game's ContextAction style handlers (used while the Esc menu is open)
+function Input.FindHandlers()
+	Input.menuFns = {}
+	for _, f in ipairs(Data.funcs) do
+		pcall(function()
+			if debug.info(f, "a") ~= 3 then return end
+			local hasKey, hasState = false, false
+			for _, c in pairs(getconsts(f)) do
+				if c == "KeyCode" then hasKey = true end
+				if c == "UserInputState" or c == "Begin" then hasState = true end
 			end
-		end
+			if hasKey and hasState then table.insert(Input.menuFns, f) end
+		end)
 	end
+end
 
-	log("\n== INPUT HANDLERS ==")
+function Input.Direct(key, down)
+	local state = down and Enum.UserInputState.Begin or Enum.UserInputState.End
+	local fake = {KeyCode = key, UserInputType = Enum.UserInputType.Keyboard, UserInputState = state,
+		Position = Vector3.zero, Delta = Vector3.zero, IsModifierKeyDown = function() return false end}
+	for _, f in ipairs(Input.menuFns) do task.spawn(pcall, f, "BZX", state, fake) end
 	if getconns then
 		pcall(function()
-			for _, c in ipairs(getconns(UIS.InputBegan)) do
-				local f = c.Function
-				if f then dumpFunction(f, scriptOf(f) or "?") end
+			for _, c in ipairs(getconns(down and UIS.InputBegan or UIS.InputEnded)) do
+				if c.Function then task.spawn(pcall, c.Function, fake, false) end
 			end
 		end)
 	end
-
-	if getgc_ then
-		local objects = getgc_(true)
-		local seen, picked, fcount = {}, {}, 0
-		log("\n== JUDGEMENT FUNCTIONS ==")
-		local tables = {}
-		for i, o in ipairs(objects) do
-			if i % 4000 == 0 then task.wait() end
-			if type(o) == "function" then
-				if fcount < 60 then
-					local path = scriptOf(o)
-					if path then
-						local match = false
-						pcall(function()
-							for _, v in pairs(getconstants(o)) do
-								if type(v) == "string" then
-									local l = v:lower()
-									if l == "perfect" or l == "great" or l == "miss" or l:find("judg", 1, true) or l:find("hittime", 1, true) then
-										match = true
-									end
-								end
-							end
-						end)
-						if match then
-							fcount = fcount + 1
-							dumpFunction(o, path)
-						end
-					end
-				end
-			elseif type(o) == "table" then
-				pcall(function()
-					local first = rawget(o, 1)
-					local isList = type(first) == "table" and keyScore(first) >= 2
-					if isList or keyScore(o) >= 2 then
-						local sig = (isList and "LIST:" .. signature(first)) or signature(o)
-						seen[sig] = (seen[sig] or 0) + 1
-						if seen[sig] <= 2 and #tables < 120 then
-							tables[#tables + 1] = {t = o, list = isList}
-						end
-					end
-				end)
-			end
-		end
-
-		log("\n== DATA TABLES ==")
-		for i, e in ipairs(tables) do
-			log("\n-- table " .. i .. (e.list and " (LIST)" or ""))
-			pcall(dumpTable, e.t, "  ", e.list and 2 or 1)
-			local nums = {}
-			pcall(function()
-				for k, v in next, e.t do
-					if type(v) == "number" then nums[k] = v end
-				end
-			end)
-			picked[i] = {t = e.t, nums = nums, at = os.clock()}
-		end
-
-		-- values that keep moving reveal the song clock
-		task.wait(1)
-		log("\n== CHANGING NUMBERS (after ~1s) ==")
-		for i, p in pairs(picked) do
-			local dt = os.clock() - p.at
-			pcall(function()
-				for k, v in pairs(p.nums) do
-					local nv = rawget(p.t, k)
-					if type(nv) == "number" and nv ~= v then
-						log("table", i, "key", k, "from", v, "to", nv, "in", string.format("%.3f", dt), "s")
-					end
-				end
-			end)
-		end
-	end
-
-	local ok = pcall(function() writefile("BZX_dump.txt", table.concat(out, "\n")) end)
-	if ok then
-		notify("Selesai: workspace/BZX_dump.txt")
-	else
-		print(table.concat(out, "\n"))
-		notify("Gagal tulis file, cek console F9")
-	end
-	busy = false
 end
 
-UIS.InputBegan:Connect(function(i, typing)
-	if not typing and i.KeyCode == Enum.KeyCode.F8 then dump() end
+function Input.Down(key)
+	if Input.Blocked() then
+		Input.via[key] = "direct"
+		Input.Direct(key, true)
+	else
+		Input.via[key] = "vim"
+		pcall(function() VIM:SendKeyEvent(true, key, false, game) end)
+	end
+end
+
+function Input.Up(key)
+	local via = Input.via[key]
+	Input.via[key] = nil
+	if via == "direct" or Input.Blocked() then Input.Direct(key, false) end
+	if via ~= "direct" then pcall(function() VIM:SendKeyEvent(false, key, false, game) end) end
+end
+
+-- ========== SONG ==========
+local Song = {notes = nil, idx = 1, keys = nil, chartIdx = 1, charts = {}, info = "menunggu lagu"}
+local lanesState = {}
+
+local function ReleaseAll()
+	for _, st in pairs(lanesState) do
+		if st.down then Input.Up(st.key) end
+	end
+	lanesState = {}
+end
+
+local function ManualKeys()
+	local keys = {}
+	for word in S.Keys:gmatch("%S+") do
+		local k = TextToKey(word)
+		if k then keys[#keys + 1] = k end
+	end
+	return #keys >= 3 and keys or nil
+end
+
+local function MaxLane(c)
+	local m = 0
+	for _, n in ipairs(c) do
+		if type(n.Lane) == "number" and n.Lane > m then m = n.Lane end
+	end
+	return m
+end
+
+local function Candidates(keys)
+	local source = #Data.charts > 0 and Data.charts or Data.loose
+	local drum = Session and Session.role:lower():find("drum") ~= nil
+	local list = {}
+	for _, c in ipairs(source) do
+		local ok = pcall(function()
+			local isDrum = rawget(c[1], "ReactionType") ~= nil
+			assert(isDrum == drum)
+			assert(c[#c].Time <= Session.duration + 5)
+			if keys then assert(MaxLane(c) <= #keys) end
+		end)
+		if ok then list[#list + 1] = c end
+	end
+	table.sort(list, function(a, b) return #a > #b end)
+	return list
+end
+
+local function BuildNotes(chart)
+	local notes = {}
+	for _, n in ipairs(chart) do
+		if type(n) == "table" and type(n.Time) == "number" and type(n.Lane) == "number" then
+			local jit = 0
+			if S.Safe and math.random(100) <= S.GreatPct then
+				jit = (S.GreatMs * (0.85 + math.random() * 0.3)) / 1000
+				if math.random() < 0.5 then jit = -jit end
+			elseif S.Safe then
+				jit = (math.random() * 2 - 1) * 0.012
+			end
+			notes[#notes + 1] = {t = n.Time, at = n.Time + jit, lane = n.Lane, d = tonumber(n.Duration) or 0}
+		end
+	end
+	table.sort(notes, function(a, b) return a.at < b.at end)
+	local following = {}
+	for i = #notes, 1, -1 do
+		local n = notes[i]
+		n.nextAt = following[n.lane]
+		following[n.lane] = n.at
+	end
+	return notes
+end
+
+local function UseChart()
+	ReleaseAll()
+	local c = Song.charts[Song.chartIdx]
+	if not c then Song.notes = nil return end
+	Song.notes = BuildNotes(c)
+	local t = workspace:GetServerTimeNow() - Session.startAt - S.OffsetMs / 1000
+	Song.idx = 1
+	while Song.notes[Song.idx] and Song.notes[Song.idx].at < t - 0.05 do Song.idx = Song.idx + 1 end
+end
+
+local loading, loadedFor, lastTry = false, nil, 0
+local function LoadSong(force)
+	if loading then return end
+	loading = true
+	lastTry = os.clock()
+	task.spawn(function()
+		local ok, err = pcall(function()
+			Data = ScanGame()
+			Input.FindHandlers()
+			if not Session then Song.info = "sesi lagu tidak ketemu" return end
+			Song.keys = ManualKeys() or ScreenKeys()
+			Song.charts = Candidates(Song.keys)
+			if not Song.keys then
+				local need = Song.charts[1] and MaxLane(Song.charts[1]) or 0
+				for _, km in ipairs(Data.keymaps) do
+					if #km >= need then Song.keys = km break end
+				end
+			end
+			if not Song.keys then Song.info = "tombol lane tidak ketemu" return end
+			if #Song.charts == 0 then Song.info = "chart tidak ketemu" return end
+			Song.chartIdx = 1
+			UseChart()
+			loadedFor = Session.startAt
+			Song.info = #Data.charts > 0 and "siap" or "siap (chart tebakan)"
+			Notif(Session.song .. " · " .. #Song.notes .. " note")
+		end)
+		if not ok then warn("[BZX]", err) Song.info = "error, lihat F9" end
+		loading = false
+	end)
+end
+
+-- new sessions announced by the server are picked up without scanning
+local function Listen(r)
+	if r:IsA("RemoteEvent") then
+		r.OnClientEvent:Connect(function(...)
+			for _, a in ipairs({...}) do
+				if type(a) == "table" then
+					CheckSession(a)
+					for _, b in pairs(a) do CheckSession(b) end
+				end
+			end
+		end)
+	end
+end
+for _, r in ipairs(RepS:GetDescendants()) do Listen(r) end
+RepS.DescendantAdded:Connect(Listen)
+
+-- ========== PLAY ENGINE ==========
+local avgDt = 1 / 30
+
+local function Press(n, now)
+	local key = Song.keys[n.lane]
+	if not key then return end
+	local st = lanesState[n.lane] or {}
+	lanesState[n.lane] = st
+	local at = Session.startAt + n.at + S.OffsetMs / 1000
+	local hold = (S.Holds and n.d > 0.05) and n.d or 0.045
+	local releaseAt = at + hold
+	if n.nextAt then
+		-- always let go before the next note of this lane (touching notes)
+		local nextPress = Session.startAt + n.nextAt + S.OffsetMs / 1000
+		releaseAt = math.min(releaseAt, nextPress - math.max(avgDt * 1.6, 0.03))
+	end
+	releaseAt = math.max(releaseAt, now + avgDt * 0.8)
+	if st.down then
+		Input.Up(st.key)
+		st.down = false
+		st.pend = {key = key, releaseAt = releaseAt + avgDt}
+	else
+		st.key, st.down, st.releaseAt = key, true, releaseAt
+		Input.Down(key)
+	end
+end
+
+RS.Heartbeat:Connect(function(dt)
+	avgDt = avgDt + (math.clamp(dt, 0.001, 0.2) - avgDt) * 0.15
+	if not S.Auto or not Song.notes or not Session then return end
+	local now = workspace:GetServerTimeNow()
+	for _, st in pairs(lanesState) do
+		if st.pend then
+			local p = st.pend
+			st.pend = nil
+			st.key, st.down, st.releaseAt = p.key, true, p.releaseAt
+			Input.Down(p.key)
+		elseif st.down and now >= st.releaseAt then
+			st.down = false
+			Input.Up(st.key)
+		end
+	end
+	local horizon = now + avgDt * 0.5
+	while Song.idx <= #Song.notes do
+		local n = Song.notes[Song.idx]
+		local at = Session.startAt + n.at + S.OffsetMs / 1000
+		if at > horizon then break end
+		Song.idx = Song.idx + 1
+		if now - at < 0.12 then Press(n, now) end
+	end
 end)
 
-notify("Mulai lagu, lalu tekan F8")
+-- ========== AUTO SYNC (uses the game's judgement counters) ==========
+local SWEEP = {0, 40, -40, 80, -80, 120, -120}
+local Sync = {}
+local function ResetSync() Sync = {i = 1, origin = S.OffsetMs, best = -1, bestOffset = S.OffsetMs, base = nil, waitUntil = 0, locked = false} end
+ResetSync()
+
+local function Snapshot()
+	local s = {}
+	for i, c in ipairs(Data.counters) do
+		s[i] = {P = c.Perfect, G = c.Great, O = c.Good or 0, total = c.Perfect + c.Great + (c.Good or 0) + (c.OK or 0) + c.Miss}
+	end
+	return s
+end
+
+local function SyncStep()
+	if Sync.locked or not S.AutoSync or S.Safe or not Song.notes or os.clock() < Sync.waitUntil then return end
+	if not Sync.base then Sync.base = Snapshot() return end
+	local now = Snapshot()
+	for i, s in ipairs(now) do
+		local b = Sync.base[i]
+		local total = b and s.total - b.total or 0
+		if total < 0 then Sync.base = nil return end
+		if total >= 10 then
+			local score = ((s.P - b.P) + 0.5 * (s.G - b.G) + 0.2 * (s.O - b.O)) / total
+			if score > Sync.best then Sync.best, Sync.bestOffset = score, S.OffsetMs end
+			Sync.i = Sync.i + 1
+			if score >= 0.92 or not SWEEP[Sync.i] then
+				S.OffsetMs = score >= 0.92 and S.OffsetMs or Sync.bestOffset
+				Sync.locked = true
+				Notif("Sync terkunci: " .. S.OffsetMs .. " ms")
+			else
+				S.OffsetMs = Sync.origin + SWEEP[Sync.i]
+			end
+			Sync.base, Sync.waitUntil = nil, os.clock() + 1
+			return
+		end
+	end
+end
+
+-- ========== LIGHT ANTI LAG ==========
+local saved = setmetatable({}, {__mode = "k"})
+local shadows = Lighting.GlobalShadows
+local function AntiLag()
+	Lighting.GlobalShadows = not S.AntiLag and shadows
+	task.spawn(function()
+		local n = 0
+		for _, root in ipairs({Lighting, workspace}) do
+			for _, o in ipairs(root:GetDescendants()) do
+				n = n + 1
+				if n % 1500 == 0 then task.wait() end
+				if o:IsA("PostEffect") or o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") then
+					if saved[o] == nil then saved[o] = o.Enabled end
+					if S.AntiLag then o.Enabled = false else o.Enabled = saved[o] end
+				end
+			end
+		end
+	end)
+end
+
+-- ========== INFO EXPORT ==========
+local function Export()
+	local out = {}
+	local function log(...)
+		local p = {}
+		for i = 1, select("#", ...) do p[i] = tostring((select(i, ...))) end
+		out[#out + 1] = table.concat(p, " ")
+	end
+	local function desc(v, depth)
+		if type(v) ~= "table" then
+			if typeof(v) == "string" then return '"' .. v:sub(1, 40) .. '"' end
+			return typeof(v) .. " " .. tostring(v)
+		end
+		local parts, n = {}, 0
+		for k, x in next, v do
+			n = n + 1
+			if n <= 20 then
+				parts[#parts + 1] = tostring(k) .. "=" .. (depth > 0 and desc(x, depth - 1) or typeof(x))
+			end
+		end
+		return "{#" .. n .. " " .. table.concat(parts, ", ") .. "}"
+	end
+	log("session", Session and desc(Session, 0) or "none", "serverTime", workspace:GetServerTimeNow(), "osclock", os.clock(), "tick", tick())
+	log("funcs", #Data.funcs, "charts", #Data.charts, "loose", #Data.loose, "counters", #Data.counters, "keymaps", #Data.keymaps, "menuFns", #Input.menuFns)
+	for i, f in ipairs(Data.funcs) do
+		if i % 20 == 0 then task.wait() end
+		pcall(function()
+			log("\nFUNC", i, "name", debug.info(f, "n"), "line", debug.info(f, "l"), "params", debug.info(f, "a"))
+			local c = {}
+			for _, v in pairs(getconsts(f)) do
+				if (type(v) == "string" or type(v) == "number") and #c < 60 then c[#c + 1] = tostring(v):sub(1, 30) end
+			end
+			log(" const:", table.concat(c, " | "))
+			for j, u in pairs(getups(f)) do
+				if type(u) ~= "function" then log(" up", j, desc(u, 1):sub(1, 400)) end
+			end
+		end)
+	end
+	local text = table.concat(out, "\n"):sub(1, 600000)
+	local ok = pcall(function() writefile("BZX_engine.txt", text) end)
+	Notif(ok and "Tersimpan: workspace/BZX_engine.txt" or "Gagal tulis file")
+end
+
+-- ========== TABS ==========
+local CurrentBuild, AutoSet, StatusText
+
+local function Clear()
+	AutoSet, StatusText = nil, nil
+	for _, c in ipairs(Content:GetChildren()) do
+		if not c:IsA("UIListLayout") then c:Destroy() end
+	end
+end
+
+local function ToggleAuto(v)
+	if v == nil then v = not S.Auto end
+	S.Auto = v
+	if v then LoadSong() else ReleaseAll() end
+	if AutoSet then AutoSet(v) end
+	Notif(v and "Auto Play: ON" or "Auto Play: OFF")
+end
+
+local function Rebuild() if Song.notes then UseChart() end end
+
+local function BuildMain()
+	Clear()
+	Section("AUTO PLAY")
+	AutoSet = Toggle("Auto Play (P)", S.Auto, ToggleAuto)
+	Toggle("Mode Aman (tidak selalu Perfect)", S.Safe, function(v) S.Safe = v Rebuild() end)
+	Toggle("Hold Notes", S.Holds, function(v) S.Holds = v end)
+	Toggle("Anti Lag ringan", S.AntiLag, function(v) S.AntiLag = v AntiLag() end)
+	Section("STATUS")
+	local f = Row(96)
+	StatusText = Label(f, "", UDim2.new(1, -24, 1, -12), UDim2.new(0, 12, 0, 6), 12, T.Sub)
+	StatusText.TextWrapped = true
+end
+
+local function BuildSync()
+	Clear()
+	Section("SINKRONISASI")
+	Toggle("Auto Sync", S.AutoSync, function(v) S.AutoSync = v end)
+	Slider("Offset (ms)  + = lebih lambat", -250, 250, S.OffsetMs, function(v) S.OffsetMs = v Sync.locked = true end)
+	Btn("Sync Ulang", function() ResetSync() Notif("Sync diulang") end)
+	Section("MODE AMAN")
+	Slider("Peluang Great (%)", 0, 50, S.GreatPct, function(v) S.GreatPct = v Rebuild() end)
+	Slider("Geser Great (ms)", 20, 100, S.GreatMs, function(v) S.GreatMs = v Rebuild() end)
+end
+
+local function BuildData()
+	Clear()
+	Section("DATA LAGU")
+	Btn("Baca Ulang Data", function() LoadSong(true) end)
+	Btn("Ganti Chart (kalau pencetan tidak cocok)", function()
+		if #Song.charts == 0 then return Notif("Belum ada chart") end
+		Song.chartIdx = Song.chartIdx % #Song.charts + 1
+		UseChart()
+		Notif("Chart " .. Song.chartIdx .. "/" .. #Song.charts)
+	end)
+	local box = Box(S.Keys, "Tombol manual, mis: X C N M ,  (kosong = otomatis)")
+	box.FocusLost:Connect(function() S.Keys = box.Text LoadSong(true) end)
+	Btn("Export Info Engine", function() task.spawn(Export) end)
+end
+
+local function BuildConfig()
+	Clear()
+	Section("CONFIG")
+	local box = Box("default", "Nama config")
+	local function path()
+		local n = (box.Text:gsub("[^%w_%- ]", ""))
+		return ConfigFolder .. "/" .. (n == "" and "default" or n) .. ".json"
+	end
+	Btn("Save Config", function()
+		local ok = pcall(function()
+			if not isfolder(ConfigFolder) then makefolder(ConfigFolder) end
+			writefile(path(), HttpService:JSONEncode(S))
+		end)
+		Notif(ok and "Tersimpan" or "Gagal save")
+	end)
+	Btn("Load Config", function()
+		local ok, d = pcall(function() return HttpService:JSONDecode(readfile(path())) end)
+		if not ok then return Notif("Config tidak ada") end
+		for k, v in pairs(d) do
+			if k ~= "Auto" and S[k] ~= nil and type(v) == type(S[k]) then S[k] = v end
+		end
+		Sync.locked = true
+		AntiLag()
+		Rebuild()
+		Notif("Loaded")
+	end)
+	Btn("Delete Config", function()
+		local ok = pcall(function() delfile(path()) end)
+		Notif(ok and "Dihapus" or "Gagal hapus")
+	end)
+	local ok, files = pcall(function() return listfiles(ConfigFolder) end)
+	if ok then
+		for _, f in ipairs(files) do
+			local n = f:match("([^/\\]+)%.json$")
+			if n then Btn(n, function() box.Text = n end) end
+		end
+	end
+end
+
+local tabs = {}
+local function Tab(name, y, build)
+	local b = New("TextButton", {Text = "   " .. name, Size = UDim2.new(1, 0, 0, 38), Position = UDim2.new(0, 0, 0, y),
+		BackgroundColor3 = T.Row, BackgroundTransparency = 1, TextColor3 = T.Text, TextSize = 14,
+		Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false}, Side)
+	Corner(b)
+	tabs[#tabs + 1] = b
+	local function open()
+		PageTitle.Text = name
+		CurrentBuild = build
+		build()
+		for _, t in ipairs(tabs) do t.BackgroundTransparency = t == b and 0.55 or 1 end
+	end
+	b.MouseButton1Click:Connect(open)
+	return open
+end
+
+local openMain = Tab("Auto Play", 0, BuildMain)
+Tab("Sync", 44, BuildSync)
+Tab("Data", 88, BuildData)
+Tab("Config", 132, BuildConfig)
+openMain()
+
+-- ========== LOOPS / HOTKEYS ==========
+task.spawn(function()
+	while SG.Parent do
+		task.wait(0.4)
+		if S.Auto then
+			local now = workspace:GetServerTimeNow()
+			if Session and now > Session.startAt + Session.duration then
+				Session, Song.notes = nil, nil
+				ReleaseAll()
+				Song.info = "menunggu lagu"
+			end
+			-- load once per song; retry every few seconds until it works
+			if Session and loadedFor ~= Session.startAt then
+				Song.notes = nil
+				ReleaseAll()
+				if os.clock() - lastTry > 3 then LoadSong() end
+			elseif not Session and os.clock() - lastTry > 8 then
+				LoadSong()
+			end
+			pcall(SyncStep)
+		end
+		local keys = {}
+		for i, k in ipairs(Song.keys or {}) do keys[i] = k.Name end
+		StatusLabel.Text = string.format("Auto: %s [P] | %s | offset %d ms | %d FPS",
+			S.Auto and "ON" or "OFF", Song.info, S.OffsetMs, math.floor(1 / avgDt + 0.5))
+		if StatusText then
+			StatusText.Text = string.format("Lagu: %s\nPeran: %s\nNote: %d / %d   (chart %d/%d)\nTombol: %s\nHandler menu Esc: %d",
+				Session and Session.song or "-", Session and Session.role or "-",
+				Song.notes and math.min(Song.idx - 1, #Song.notes) or 0, Song.notes and #Song.notes or 0,
+				Song.chartIdx, #Song.charts, table.concat(keys, " "), #Input.menuFns)
+		end
+	end
+end)
+
+UIS.InputBegan:Connect(function(i, typing)
+	if typing then return end
+	if i.KeyCode == Enum.KeyCode.P then
+		ToggleAuto()
+	elseif i.KeyCode == Enum.KeyCode.RightControl then
+		Main.Visible = not Main.Visible
+	end
+end)
+
+Notif("BZX siap - tekan P")
